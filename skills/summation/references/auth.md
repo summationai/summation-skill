@@ -39,6 +39,36 @@ SUM_API_CLIENT_SECRET=...
 SUM_API_M2M_SCOPE="agent:read agent:write"
 ```
 
+It also supports named profiles in one file:
+
+```bash
+SUM_API_ACTIVE_PROFILE=shared-sandbox
+
+[profile.shared-sandbox]
+SUM_API_BASE_URL=https://sandbox-api.summation.com
+SUM_API_CLIENT_ID=...
+SUM_API_CLIENT_SECRET=...
+SUM_API_M2M_SCOPE="agent:read agent:write"
+
+[profile.fanatics-prod]
+SUM_API_BASE_URL=https://api-fanatics.summation.com
+SUM_API_CLIENT_ID=...
+SUM_API_CLIENT_SECRET=...
+SUM_API_M2M_SCOPE="agent:read agent:write"
+```
+
+Select a profile with `SUM_API_PROFILE`, `SUMMATION_PROFILE`, `SUM_API_ACTIVE_PROFILE`, or the helper's `--profile` flag. Environment variables still override values from the selected profile.
+
+Useful profile commands:
+
+```bash
+python3 scripts/sum_api.py profiles
+python3 scripts/sum_api.py use-profile shared-sandbox
+python3 scripts/sum_api.py configure --profile fanatics-prod --activate
+```
+
+Set `SUM_API_CONFIG_FILE` or `SUMMATION_CONFIG` to point the helper at a specific config file.
+
 The helper reads settings in this order:
 
 1. Environment variables.

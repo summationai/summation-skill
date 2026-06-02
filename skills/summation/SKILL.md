@@ -47,7 +47,11 @@ python3 $SKILL/scripts/sum_api.py operation list_agent_projects_v1_projects_get
 - `operation <operationId>` — call a discovered operation. Flags: `--params`, `--body`, `--stream`.
 - `token` — print a fresh M2M access token (for piping into `curl`).
 - `configure` — write a local `.summation-config` (mode `0600`).
+- `profiles` — list named profiles in `.summation-config` with secrets redacted.
+- `use-profile <name>` — set the active profile in `.summation-config`.
 - `doctor` — sanity check (base URL, config file, OpenAPI reachability, auth inputs).
+
+Every API-facing subcommand accepts `--profile <name>` to use a named profile for that call.
 
 ### Streaming (SSE)
 
@@ -61,7 +65,33 @@ python3 $SKILL/scripts/sum_api.py call --stream \
 
 ## Auth
 
-Ask the user to drop the `.summation-config` that you can copy over to the $SKILL folder or ask user to point to a file that contains `SUM_API_BASE_URL`, `SUM_API_CLIENT_ID` and `SUM_API_CLIENT_SECRET`
+Ask the user to drop the `.summation-config` that you can copy over to the $SKILL folder or ask user to point to a file that contains `SUM_API_BASE_URL`, `SUM_API_CLIENT_ID` and `SUM_API_CLIENT_SECRET`.
+
+The config can hold multiple tenant profiles:
+
+```bash
+SUM_API_ACTIVE_PROFILE=fanatics-sandbox
+
+[profile.fanatics-sandbox]
+SUM_API_BASE_URL=https://sandbox-api-fanatics.summation.com
+SUM_API_CLIENT_ID=...
+SUM_API_CLIENT_SECRET=...
+SUM_API_M2M_SCOPE="agent:read agent:write"
+
+[profile.shared-prod]
+SUM_API_BASE_URL=https://api.summation.com
+SUM_API_CLIENT_ID=...
+SUM_API_CLIENT_SECRET=...
+SUM_API_M2M_SCOPE="agent:read agent:write"
+```
+
+Use:
+
+```bash
+python3 scripts/sum_api.py profiles
+python3 scripts/sum_api.py use-profile fanatics-sandbox
+python3 scripts/sum_api.py call --profile shared-prod GET /v1/projects
+```
 
 Never write credentials into committed skill source, generated examples, commits, logs, or PR descriptions.
 
