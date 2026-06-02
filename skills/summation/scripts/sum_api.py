@@ -15,6 +15,11 @@ from typing import Any
 
 DEFAULT_BASE_URL = "https://sandbox-api.summation.com"
 CONFIG_FILE_NAME = ".summation-config"
+ACTIVE_PROFILE_KEY = "SUM_API_ACTIVE_PROFILE"
+PROFILE_ENV_KEYS = ("SUM_API_PROFILE", "SUMMATION_PROFILE")
+CONFIG_PATH_ENV_KEYS = ("SUM_API_CONFIG_FILE", "SUMMATION_CONFIG")
+PROFILE_SECTION_PREFIX = "profile."
+PROFILE_OVERRIDE: str | None = None
 
 
 def skill_root() -> pathlib.Path:
@@ -22,10 +27,11 @@ def skill_root() -> pathlib.Path:
 
 
 def candidate_config_paths() -> list[pathlib.Path]:
-    explicit = os.getenv("SUM_API_CONFIG_FILE")
     paths: list[pathlib.Path] = []
-    if explicit:
-        paths.append(pathlib.Path(explicit).expanduser())
+    for env_key in CONFIG_PATH_ENV_KEYS:
+        explicit = os.getenv(env_key)
+        if explicit:
+            paths.append(pathlib.Path(explicit).expanduser())
     paths.extend([
         pathlib.Path.cwd() / CONFIG_FILE_NAME,
         skill_root() / CONFIG_FILE_NAME,
@@ -65,27 +71,98 @@ def parse_config_line(line: str) -> tuple[str, str] | None:
     return key, value
 
 
-def read_config() -> dict[str, str]:
-    path = active_config_path()
-    if not path:
-        return {}
-    config: dict[str, str] = {}
+def parse_config_section(line: str) -> str | None:
+    stripped = line.strip()
+    if len(stripped) < 3 or not stripped.startswith("[") or not stripped.endswith("]"):
+        return None
+    name = stripped[1:-1].strip()
+    if name.startswith(PROFILE_SECTION_PREFIX):
+        name = name[len(PROFILE_SECTION_PREFIX):]
+    return name or None
+
+
+def empty_config() -> dict[str, Any]:
+    return {"values": {}, "profiles": {}}
+
+
+def read_config_from_path(path: pathlib.Path) -> dict[str, Any]:
+    if not path.exists():
+        return empty_config()
+    values: dict[str, str] = {}
+    profiles: dict[str, dict[str, str]] = {}
+    current_profile: str | None = None
     for line in path.read_text(encoding="utf-8").splitlines():
+        section = parse_config_section(line)
+        if section:
+            current_profile = section
+            profiles.setdefault(current_profile, {})
+            continue
         parsed = parse_config_line(line)
         if parsed:
             key, value = parsed
-            config[key] = value
-    return config
+            if current_profile:
+                profiles.setdefault(current_profile, {})[key] = value
+            else:
+                values[key] = value
+    return {"values": values, "profiles": profiles}
+
+
+def read_config() -> dict[str, Any]:
+    path = active_config_path()
+    if not path:
+        return empty_config()
+    return read_config_from_path(path)
 
 
 CONFIG = read_config()
+
+
+def config_values() -> dict[str, str]:
+    values = CONFIG.get("values", {})
+    return values if isinstance(values, dict) else {}
+
+
+def config_profiles() -> dict[str, dict[str, str]]:
+    profiles = CONFIG.get("profiles", {})
+    return profiles if isinstance(profiles, dict) else {}
+
+
+def profile_name_from(values: dict[str, str], profiles: dict[str, dict[str, str]]) -> str | None:
+    if PROFILE_OVERRIDE:
+        return PROFILE_OVERRIDE
+    for key in PROFILE_ENV_KEYS:
+        value = os.getenv(key)
+        if value:
+            return value
+    configured = values.get(ACTIVE_PROFILE_KEY)
+    if configured:
+        return configured
+    if "default" in profiles:
+        return "default"
+    if len(profiles) == 1:
+        return next(iter(profiles))
+    return None
+
+
+def selected_profile_name() -> str | None:
+    return profile_name_from(config_values(), config_profiles())
+
+
+def selected_profile_values() -> dict[str, str]:
+    profile = selected_profile_name()
+    if not profile:
+        return {}
+    return config_profiles().get(profile, {})
 
 
 def setting(name: str, default: str | None = None) -> str | None:
     value = os.getenv(name)
     if value is not None and value != "":
         return value
-    value = CONFIG.get(name)
+    value = selected_profile_values().get(name)
+    if value is not None and value != "":
+        return value
+    value = config_values().get(name)
     if value is not None and value != "":
         return value
     return default
@@ -465,35 +542,97 @@ def prompt_if_needed(label: str, current: str | None, *, secret: bool = False) -
     return getpass.getpass(prompt) if secret else input(prompt)
 
 
+def redacted_values(values: dict[str, str]) -> dict[str, str]:
+    redacted = {}
+    for key, value in values.items():
+        if "SECRET" in key or "TOKEN" in key:
+            redacted[key] = "[redacted]" if value else ""
+        else:
+            redacted[key] = value
+    return redacted
+
+
+def render_config(values: dict[str, str], profiles: dict[str, dict[str, str]]) -> str:
+    lines = ["# Summation local API config. Do not commit this file."]
+    for key in sorted(values):
+        lines.append(f"{key}={values[key]}")
+    for profile in sorted(profiles):
+        if lines[-1] != "":
+            lines.append("")
+        lines.append(f"[profile.{profile}]")
+        for key in sorted(profiles[profile]):
+            lines.append(f"{key}={profiles[profile][key]}")
+    return "\n".join(lines) + "\n"
+
+
+def write_config_file(
+    path: pathlib.Path,
+    values: dict[str, str],
+    profiles: dict[str, dict[str, str]],
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(render_config(values, profiles), encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
 def command_configure(args: argparse.Namespace) -> None:
     path = pathlib.Path(args.path).expanduser() if args.path else skill_root() / CONFIG_FILE_NAME
-    client_id = prompt_if_needed("SUM_API_CLIENT_ID", args.client_id or setting("SUM_API_CLIENT_ID"))
+    file_config = read_config_from_path(path)
+    root_values = dict(file_config.get("values", {}))
+    profiles = {
+        name: dict(profile)
+        for name, profile in file_config.get("profiles", {}).items()
+    }
+    profile_name = args.profile or profile_name_from(root_values, profiles) or selected_profile_name()
+    target_values = dict(profiles.get(profile_name, {})) if profile_name else dict(root_values)
+    client_id = prompt_if_needed(
+        "SUM_API_CLIENT_ID",
+        args.client_id or target_values.get("SUM_API_CLIENT_ID") or setting("SUM_API_CLIENT_ID"),
+    )
     client_secret = prompt_if_needed(
         "SUM_API_CLIENT_SECRET",
-        args.client_secret or setting("SUM_API_CLIENT_SECRET"),
+        args.client_secret
+        or target_values.get("SUM_API_CLIENT_SECRET")
+        or setting("SUM_API_CLIENT_SECRET"),
         secret=True,
     )
     values = {
-        "SUM_API_BASE_URL": args.base_url or setting("SUM_API_BASE_URL", DEFAULT_BASE_URL),
+        "SUM_API_BASE_URL": (
+            args.base_url
+            or target_values.get("SUM_API_BASE_URL")
+            or setting("SUM_API_BASE_URL", DEFAULT_BASE_URL)
+        ),
         "SUM_API_CLIENT_ID": client_id or "",
         "SUM_API_CLIENT_SECRET": client_secret or "",
     }
-    if args.scope or setting("SUM_API_M2M_SCOPE"):
-        values["SUM_API_M2M_SCOPE"] = args.scope or setting("SUM_API_M2M_SCOPE", "")
+    if args.scope or target_values.get("SUM_API_M2M_SCOPE") or setting("SUM_API_M2M_SCOPE"):
+        values["SUM_API_M2M_SCOPE"] = (
+            args.scope
+            or target_values.get("SUM_API_M2M_SCOPE")
+            or setting("SUM_API_M2M_SCOPE", "")
+        )
 
     missing = [key for key, value in values.items() if key != "SUM_API_M2M_SCOPE" and not value]
     if missing:
         raise SystemExit(f"Missing required config values: {', '.join(missing)}")
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lines = ["# Summation local API config. Do not commit this file."]
-    lines.extend(f"{key}={value}" for key, value in values.items())
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
+    stored_profile = profile_name or args.profile
+    if stored_profile:
+        profiles[stored_profile] = values
+        if args.activate or not root_values.get(ACTIVE_PROFILE_KEY):
+            root_values[ACTIVE_PROFILE_KEY] = stored_profile
+        stored = sorted(values.keys())
+    else:
+        root_values.update(values)
+        stored = sorted(values.keys())
+
+    write_config_file(path, root_values, profiles)
     print(json_dumps({
         "config_file": str(path),
         "mode": config_file_mode(path),
-        "stored": sorted(values.keys()),
+        "active_profile": root_values.get(ACTIVE_PROFILE_KEY),
+        "profile": stored_profile,
+        "stored": stored,
     }))
 
 
@@ -502,6 +641,7 @@ def command_doctor(_: argparse.Namespace) -> None:
     config_path = active_config_path()
     result = {
         "base_url": base_url(),
+        "profile": selected_profile_name(),
         "config_file": str(config_path) if config_path else None,
         "config_file_mode": config_file_mode(config_path) if config_path else None,
         "openapi_title": spec.get("info", {}).get("title"),
@@ -513,18 +653,63 @@ def command_doctor(_: argparse.Namespace) -> None:
     print(json_dumps(result))
 
 
+def command_profiles(_: argparse.Namespace) -> None:
+    profiles = config_profiles()
+    print(json_dumps({
+        "active_profile": selected_profile_name(),
+        "config_file": str(active_config_path()) if active_config_path() else None,
+        "profiles": [
+            {
+                "name": name,
+                "active": name == selected_profile_name(),
+                "settings": redacted_values(values),
+            }
+            for name, values in sorted(profiles.items())
+        ],
+        "legacy_settings": redacted_values(config_values()),
+    }))
+
+
+def command_use_profile(args: argparse.Namespace) -> None:
+    path = pathlib.Path(args.path).expanduser() if args.path else active_config_path()
+    if not path:
+        path = skill_root() / CONFIG_FILE_NAME
+    file_config = read_config_from_path(path)
+    profiles = {
+        name: dict(profile)
+        for name, profile in file_config.get("profiles", {}).items()
+    }
+    if args.profile not in profiles:
+        raise SystemExit(f"Profile not found: {args.profile}")
+    values = dict(file_config.get("values", {}))
+    values[ACTIVE_PROFILE_KEY] = args.profile
+    write_config_file(path, values, profiles)
+    print(json_dumps({
+        "config_file": str(path),
+        "mode": config_file_mode(path),
+        "active_profile": args.profile,
+    }))
+
+
+def add_profile_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--profile", help="Named profile from .summation-config")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Summation sum-api helper")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     openapi_parser = subparsers.add_parser("openapi", help="Fetch the live OpenAPI document")
+    add_profile_argument(openapi_parser)
     openapi_parser.set_defaults(func=command_openapi)
 
     operations_parser = subparsers.add_parser("operations", help="List OpenAPI operations")
+    add_profile_argument(operations_parser)
     operations_parser.add_argument("search", nargs="?", help="Filter by method, path, tag, operationId, or summary")
     operations_parser.set_defaults(func=command_operations)
 
     operation_parser = subparsers.add_parser("operation", help="Call an operation by operationId")
+    add_profile_argument(operation_parser)
     operation_parser.add_argument("operation_id")
     operation_parser.add_argument("--params", help="JSON object for path and query parameters")
     operation_parser.add_argument("--body", help="JSON request body")
@@ -536,6 +721,7 @@ def main() -> int:
     operation_parser.set_defaults(func=command_operation)
 
     call_parser = subparsers.add_parser("call", help="Call a method and path directly")
+    add_profile_argument(call_parser)
     call_parser.add_argument("method")
     call_parser.add_argument("path")
     call_parser.add_argument("--query", help="JSON object of query parameters")
@@ -551,6 +737,7 @@ def main() -> int:
         "describe",
         help="Print an operation's resolved schema without calling it",
     )
+    add_profile_argument(describe_parser)
     describe_parser.add_argument("operation_id")
     describe_parser.set_defaults(func=command_describe)
 
@@ -558,13 +745,21 @@ def main() -> int:
         "schema",
         help="Print a component schema with $ref's resolved (substring match if name is not exact)",
     )
+    add_profile_argument(schema_parser)
     schema_parser.add_argument("name")
     schema_parser.set_defaults(func=command_schema)
 
     token_parser = subparsers.add_parser("token", help="Exchange M2M credentials for an access token")
+    add_profile_argument(token_parser)
     token_parser.set_defaults(func=command_token)
 
     configure_parser = subparsers.add_parser("configure", help="Write a local Summation config file")
+    configure_parser.add_argument("--profile", help="Profile name to create or update")
+    configure_parser.add_argument(
+        "--activate",
+        action="store_true",
+        help="Make the written profile active",
+    )
     configure_parser.add_argument("--base-url", dest="base_url", help="sum-api base URL")
     configure_parser.add_argument("--client-id", dest="client_id", help="M2M client ID")
     configure_parser.add_argument("--client-secret", dest="client_secret", help="M2M client secret")
@@ -573,9 +768,20 @@ def main() -> int:
     configure_parser.set_defaults(func=command_configure)
 
     doctor_parser = subparsers.add_parser("doctor", help="Check OpenAPI reachability and local auth inputs")
+    add_profile_argument(doctor_parser)
     doctor_parser.set_defaults(func=command_doctor)
 
+    profiles_parser = subparsers.add_parser("profiles", help="List configured profiles")
+    profiles_parser.set_defaults(func=command_profiles)
+
+    use_profile_parser = subparsers.add_parser("use-profile", help="Set the active profile")
+    use_profile_parser.add_argument("profile")
+    use_profile_parser.add_argument("--path", help="Config file path")
+    use_profile_parser.set_defaults(func=command_use_profile)
+
     args = parser.parse_args()
+    global PROFILE_OVERRIDE
+    PROFILE_OVERRIDE = getattr(args, "profile", None)
     args.func(args)
     return 0
 

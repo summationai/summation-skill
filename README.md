@@ -67,7 +67,31 @@ python3 ~/.codex/skills/summation/scripts/sum_api.py configure \
   --client-secret ...
 ```
 
-The helper writes `~/.codex/skills/summation/.summation-config` with file mode `0600`. Reinstalling the skill preserves that local file. Environment variables still take priority.
+The helper writes `~/.codex/skills/summation/.summation-config` with file mode `0600`. Reinstalling the skill preserves that local file. Set `SUM_API_CONFIG_FILE` or `SUMMATION_CONFIG` to point the helper at another config file. Environment variables still take priority.
+
+One `.summation-config` can hold multiple tenant profiles:
+
+```bash
+SUM_API_ACTIVE_PROFILE=shared-sandbox
+
+[profile.shared-sandbox]
+SUM_API_BASE_URL=https://sandbox-api.summation.com
+SUM_API_CLIENT_ID=...
+SUM_API_CLIENT_SECRET=...
+
+[profile.fanatics-prod]
+SUM_API_BASE_URL=https://api-fanatics.summation.com
+SUM_API_CLIENT_ID=...
+SUM_API_CLIENT_SECRET=...
+```
+
+Manage profiles with:
+
+```bash
+python3 ~/.codex/skills/summation/scripts/sum_api.py profiles
+python3 ~/.codex/skills/summation/scripts/sum_api.py use-profile fanatics-prod
+python3 ~/.codex/skills/summation/scripts/sum_api.py configure --profile fanatics-prod --activate
+```
 
 ## Local Check
 
