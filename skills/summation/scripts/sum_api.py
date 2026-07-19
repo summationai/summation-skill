@@ -7,6 +7,7 @@ import os
 import pathlib
 import ssl
 import sys
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,16 +15,26 @@ from typing import Any
 
 
 DEFAULT_BASE_URL = "https://sandbox-api.summation.com"
-CONFIG_FILE_NAME = ".summation-config"
+# Shared with sumcli: same TOML file, same resolution (env override, then default path).
+DEFAULT_CONFIG_PATH = pathlib.Path.home() / ".summation" / "summation-config"
 ACTIVE_PROFILE_KEY = "SUM_API_ACTIVE_PROFILE"
 PROFILE_ENV_KEYS = ("SUM_API_PROFILE", "SUMMATION_PROFILE")
-CONFIG_PATH_ENV_KEYS = ("SUM_API_CONFIG_FILE", "SUMMATION_CONFIG")
-PROFILE_SECTION_PREFIX = "profile."
+CONFIG_PATH_ENV_KEYS = ("SUMMATION_CONFIG_FILE",)
+META_SECTION = "_meta"
 PROFILE_OVERRIDE: str | None = None
 
-
-def skill_root() -> pathlib.Path:
-    return pathlib.Path(__file__).resolve().parents[1]
+# TOML keys (sumcli names) <-> internal SUM_API_* names. Unknown keys pass through
+# untouched in both directions so sumcli-owned fields (cached tokens, default_project)
+# survive a rewrite by this helper.
+TOML_TO_SETTING = {
+    "base_url": "SUM_API_BASE_URL",
+    "client_id": "SUM_API_CLIENT_ID",
+    "client_secret": "SUM_API_CLIENT_SECRET",
+    "m2m_scope": "SUM_API_M2M_SCOPE",
+}
+SETTING_TO_TOML = {v: k for k, v in TOML_TO_SETTING.items()}
+META_TO_SETTING = {"active_profile": ACTIVE_PROFILE_KEY}
+SETTING_TO_META = {v: k for k, v in META_TO_SETTING.items()}
 
 
 def candidate_config_paths() -> list[pathlib.Path]:
@@ -32,11 +43,7 @@ def candidate_config_paths() -> list[pathlib.Path]:
         explicit = os.getenv(env_key)
         if explicit:
             paths.append(pathlib.Path(explicit).expanduser())
-    paths.extend([
-        pathlib.Path.cwd() / CONFIG_FILE_NAME,
-        skill_root() / CONFIG_FILE_NAME,
-        pathlib.Path.home() / CONFIG_FILE_NAME,
-    ])
+    paths.append(DEFAULT_CONFIG_PATH)
     seen = set()
     unique_paths = []
     for path in paths:
@@ -55,32 +62,6 @@ def active_config_path() -> pathlib.Path | None:
     return None
 
 
-def parse_config_line(line: str) -> tuple[str, str] | None:
-    stripped = line.strip()
-    if not stripped or stripped.startswith("#"):
-        return None
-    if stripped.startswith("export "):
-        stripped = stripped[len("export "):].strip()
-    if "=" not in stripped:
-        return None
-    key, value = stripped.split("=", 1)
-    key = key.strip()
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-        value = value[1:-1]
-    return key, value
-
-
-def parse_config_section(line: str) -> str | None:
-    stripped = line.strip()
-    if len(stripped) < 3 or not stripped.startswith("[") or not stripped.endswith("]"):
-        return None
-    name = stripped[1:-1].strip()
-    if name.startswith(PROFILE_SECTION_PREFIX):
-        name = name[len(PROFILE_SECTION_PREFIX):]
-    return name or None
-
-
 def empty_config() -> dict[str, Any]:
     return {"values": {}, "profiles": {}}
 
@@ -88,22 +69,22 @@ def empty_config() -> dict[str, Any]:
 def read_config_from_path(path: pathlib.Path) -> dict[str, Any]:
     if not path.exists():
         return empty_config()
+    with path.open("rb") as f:
+        data = tomllib.load(f)
     values: dict[str, str] = {}
     profiles: dict[str, dict[str, str]] = {}
-    current_profile: str | None = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        section = parse_config_section(line)
-        if section:
-            current_profile = section
-            profiles.setdefault(current_profile, {})
+    for section, section_values in data.items():
+        if not isinstance(section_values, dict):
             continue
-        parsed = parse_config_line(line)
-        if parsed:
-            key, value = parsed
-            if current_profile:
-                profiles.setdefault(current_profile, {})[key] = value
-            else:
-                values[key] = value
+        if section == META_SECTION:
+            for key, value in section_values.items():
+                values[META_TO_SETTING.get(key, key)] = str(value)
+            continue
+        profiles[str(section)] = {
+            TOML_TO_SETTING.get(key, key): str(value)
+            for key, value in section_values.items()
+            if isinstance(value, (str, int, float))
+        }
     return {"values": values, "profiles": profiles}
 
 
@@ -552,17 +533,24 @@ def redacted_values(values: dict[str, str]) -> dict[str, str]:
     return redacted
 
 
+def _toml_line(key: str, value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{key} = "{escaped}"'
+
+
 def render_config(values: dict[str, str], profiles: dict[str, dict[str, str]]) -> str:
-    lines = ["# Summation local API config. Do not commit this file."]
-    for key in sorted(values):
-        lines.append(f"{key}={values[key]}")
+    lines: list[str] = []
+    if values:
+        lines.append(f"[{META_SECTION}]")
+        for key in sorted(values):
+            lines.append(_toml_line(SETTING_TO_META.get(key, key), values[key]))
+        lines.append("")
     for profile in sorted(profiles):
-        if lines[-1] != "":
-            lines.append("")
-        lines.append(f"[profile.{profile}]")
+        lines.append(f"[{profile}]")
         for key in sorted(profiles[profile]):
-            lines.append(f"{key}={profiles[profile][key]}")
-    return "\n".join(lines) + "\n"
+            lines.append(_toml_line(SETTING_TO_TOML.get(key, key), profiles[profile][key]))
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def write_config_file(
@@ -576,7 +564,7 @@ def write_config_file(
 
 
 def command_configure(args: argparse.Namespace) -> None:
-    path = pathlib.Path(args.path).expanduser() if args.path else skill_root() / CONFIG_FILE_NAME
+    path = pathlib.Path(args.path).expanduser() if args.path else (active_config_path() or DEFAULT_CONFIG_PATH)
     file_config = read_config_from_path(path)
     root_values = dict(file_config.get("values", {}))
     profiles = {
@@ -673,7 +661,7 @@ def command_profiles(_: argparse.Namespace) -> None:
 def command_use_profile(args: argparse.Namespace) -> None:
     path = pathlib.Path(args.path).expanduser() if args.path else active_config_path()
     if not path:
-        path = skill_root() / CONFIG_FILE_NAME
+        path = DEFAULT_CONFIG_PATH
     file_config = read_config_from_path(path)
     profiles = {
         name: dict(profile)
@@ -692,7 +680,7 @@ def command_use_profile(args: argparse.Namespace) -> None:
 
 
 def add_profile_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--profile", help="Named profile from .summation-config")
+    parser.add_argument("--profile", help="Named profile from ~/.summation/summation-config")
 
 
 def main() -> int:

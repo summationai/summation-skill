@@ -24,40 +24,32 @@ Base URL:
 SUM_API_BASE_URL=https://sandbox-api.summation.com
 ```
 
-Local config file:
+Local config file (TOML, shared with `sumcli` — both tools read and write the same file):
 
 ```text
-.summation-config
+~/.summation/summation-config
 ```
 
-The file uses environment-style lines:
+Named profiles in one file, with `[_meta]` holding the active profile:
 
-```bash
-SUM_API_BASE_URL=https://sandbox-api.summation.com
-SUM_API_CLIENT_ID=...
-SUM_API_CLIENT_SECRET=...
-SUM_API_M2M_SCOPE="agent:read agent:write"
+```toml
+[_meta]
+active_profile = "shared-sandbox"
+
+[shared-sandbox]
+base_url = "https://sandbox-api.summation.com"
+client_id = "..."
+client_secret = "..."
+m2m_scope = "agent:read agent:write"
+
+[fanatics-prod]
+base_url = "https://api-fanatics.summation.com"
+client_id = "..."
+client_secret = "..."
+m2m_scope = "agent:read agent:write"
 ```
 
-It also supports named profiles in one file:
-
-```bash
-SUM_API_ACTIVE_PROFILE=shared-sandbox
-
-[profile.shared-sandbox]
-SUM_API_BASE_URL=https://sandbox-api.summation.com
-SUM_API_CLIENT_ID=...
-SUM_API_CLIENT_SECRET=...
-SUM_API_M2M_SCOPE="agent:read agent:write"
-
-[profile.fanatics-prod]
-SUM_API_BASE_URL=https://api-fanatics.summation.com
-SUM_API_CLIENT_ID=...
-SUM_API_CLIENT_SECRET=...
-SUM_API_M2M_SCOPE="agent:read agent:write"
-```
-
-Select a profile with `SUM_API_PROFILE`, `SUMMATION_PROFILE`, `SUM_API_ACTIVE_PROFILE`, or the helper's `--profile` flag. Environment variables still override values from the selected profile.
+Select a profile with `SUM_API_PROFILE`, `SUMMATION_PROFILE`, `_meta.active_profile`, or the helper's `--profile` flag. Environment variables still override values from the selected profile. Extra keys written by `sumcli` (cached `access_token`, `token_expires_at`, `default_project`) are preserved untouched by the helper.
 
 Useful profile commands:
 
@@ -67,15 +59,13 @@ python3 scripts/sum_api.py use-profile shared-sandbox
 python3 scripts/sum_api.py configure --profile fanatics-prod --activate
 ```
 
-Set `SUM_API_CONFIG_FILE` or `SUMMATION_CONFIG` to point the helper at a specific config file.
+Set `SUMMATION_CONFIG_FILE` to point the helper (and `sumcli`) at a specific config file.
 
 The helper reads settings in this order:
 
 1. Environment variables.
-2. `SUM_API_CONFIG_FILE`.
-3. Current directory `.summation-config`.
-4. Installed skill directory `.summation-config`.
-5. Home directory `.summation-config`.
+2. `SUMMATION_CONFIG_FILE`.
+3. `~/.summation/summation-config`.
 
 Use file mode `0600` for files that contain secrets.
 
@@ -95,7 +85,7 @@ The returned access token is used as:
 Authorization: Bearer <access_token>
 ```
 
-The client ID and secret are caller-owned inputs. The skill can read them from the local config file, but the installer never writes secrets and the repo ignores `.summation-config`.
+The client ID and secret are caller-owned inputs. The skill can read them from the local config file, but the installer never writes secrets and the config lives outside the repo at `~/.summation/summation-config`.
 
 ## Identity Rules
 
