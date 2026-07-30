@@ -46,9 +46,9 @@ python3 $SKILL/scripts/sum_api.py operation list_agent_projects_v1_projects_get
 - `call <METHOD> <path>` — call any path directly. Flags: `--query`, `--body`, `--stream`.
 - `operation <operationId>` — call a discovered operation. Flags: `--params`, `--body`, `--stream`.
 - `token` — print a fresh M2M access token (for piping into `curl`).
-- `configure` — write a local `.summation-config` (mode `0600`).
-- `profiles` — list named profiles in `.summation-config` with secrets redacted.
-- `use-profile <name>` — set the active profile in `.summation-config`.
+- `configure` — write `~/.summation/summation-config` (mode `0600`).
+- `profiles` — list named profiles in `~/.summation/summation-config` with secrets redacted.
+- `use-profile <name>` — set the active profile in `~/.summation/summation-config`.
 - `doctor` — sanity check (base URL, config file, OpenAPI reachability, auth inputs).
 
 Every API-facing subcommand accepts `--profile <name>` to use a named profile for that call.
@@ -65,24 +65,25 @@ python3 $SKILL/scripts/sum_api.py call --stream \
 
 ## Auth
 
-Ask the user to drop the `.summation-config` that you can copy over to the $SKILL folder or ask user to point to a file that contains `SUM_API_BASE_URL`, `SUM_API_CLIENT_ID` and `SUM_API_CLIENT_SECRET`.
+Credentials live in `~/.summation/summation-config` — a TOML file shared with `sumcli`; both tools read and write the same file the same way (`SUMMATION_CONFIG_FILE` overrides the path, `SUMMATION_PROFILE` the profile).
 
-The config can hold multiple tenant profiles:
+The config holds multiple tenant profiles:
 
-```bash
-SUM_API_ACTIVE_PROFILE=fanatics-sandbox
+```toml
+[_meta]
+active_profile = "fanatics-sandbox"
 
-[profile.fanatics-sandbox]
-SUM_API_BASE_URL=https://sandbox-api-fanatics.summation.com
-SUM_API_CLIENT_ID=...
-SUM_API_CLIENT_SECRET=...
-SUM_API_M2M_SCOPE="agent:read agent:write"
+[fanatics-sandbox]
+base_url = "https://sandbox-api-fanatics.summation.com"
+client_id = "..."
+client_secret = "..."
+m2m_scope = "agent:read agent:write"
 
-[profile.shared-prod]
-SUM_API_BASE_URL=https://api.summation.com
-SUM_API_CLIENT_ID=...
-SUM_API_CLIENT_SECRET=...
-SUM_API_M2M_SCOPE="agent:read agent:write"
+[shared-prod]
+base_url = "https://api.summation.com"
+client_id = "..."
+client_secret = "..."
+m2m_scope = "agent:read agent:write"
 ```
 
 Use:
@@ -101,7 +102,7 @@ If credentials should persist locally, use:
 python3 scripts/sum_api.py configure
 ```
 
-This writes `.summation-config` in the installed skill directory with file mode `0600`. The helper loads settings in this order: environment variables, explicit `SUM_API_CONFIG_FILE`, current directory `.summation-config`, installed skill `.summation-config`, then home directory `.summation-config`.
+This writes `~/.summation/summation-config` with file mode `0600`. The helper loads settings in this order: environment variables, explicit `SUMMATION_CONFIG_FILE`, then `~/.summation/summation-config`.
 
 Read `references/auth.md` before changing auth behavior or troubleshooting token failures.
 
