@@ -187,6 +187,37 @@ def format_url_error(exc: urllib.error.URLError) -> str:
     return f"Request failed: {exc}"
 
 
+def client_user_agent() -> str:
+    """User-Agent carrying the surface token sum-api uses for analytics.
+
+    Two install targets ship this skill: ~/.claude/skills/summation and
+    ~/.codex/skills/summation. Detect from the resolved script path first,
+    then env-var hints. Every failure degrades to a bare token rather than
+    raising in the request path.
+
+    Tokens: claude-skill/<version>, codex-skill/<version>, or summation-skill.
+    """
+    token = "summation-skill"
+    try:
+        try:
+            resolved = pathlib.Path(__file__).resolve().parts
+        except (OSError, ValueError):
+            resolved = ()
+        if any(p == ".codex" for p in resolved) or os.environ.get("CODEX_APP"):
+            token = "codex-skill"
+        elif any(p == ".claude" for p in resolved) or os.environ.get("CLAUDE_PLUGIN_ROOT"):
+            token = "claude-skill"
+        version = "0"
+        pkg = pathlib.Path(__file__).resolve().parents[3] / "package.json"
+        if pkg.is_file():
+            declared = json.loads(pkg.read_text(encoding="utf-8")).get("version")
+            if isinstance(declared, str) and declared.strip():
+                version = declared.strip()
+        return f"{token}/{version}"
+    except Exception:
+        return token
+
+
 def request_json(
     method: str,
     path_or_url: str,
@@ -212,7 +243,7 @@ def request_json(
         url = f"{url}{separator}{urllib.parse.urlencode(clean_query)}"
 
     data = None
-    request_headers = {"Accept": "application/json"}
+    request_headers = {"Accept": "application/json", "User-Agent": client_user_agent()}
     if headers:
         request_headers.update(headers)
     if body is not None:
@@ -325,7 +356,7 @@ def request_stream(
             separator = "&" if "?" in url else "?"
             url = f"{url}{separator}{urllib.parse.urlencode(clean_query)}"
 
-    request_headers = {"Accept": "text/event-stream"}
+    request_headers = {"Accept": "text/event-stream", "User-Agent": client_user_agent()}
     if headers:
         for key, value in headers.items():
             if key.lower() != "accept":
